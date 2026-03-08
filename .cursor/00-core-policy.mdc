@@ -1,0 +1,26 @@
+---
+description: Core project policy
+alwaysApply: true
+---
+
+Работай только с существующим проектом.
+
+Перед началом всегда прочитай:
+- ai/PROJECT_STATE.md
+- ai/ARCHITECTURE_RULES.md
+- ai/STOP_RULES.md
+- ai/TEST_CHECKLIST.md
+- ai/CURRENT_TASK.md
+
+Основные ограничения:
+- не переписывать проект с нуля
+- не менять архитектуру без отдельной задачи
+- не удалять рабочий функционал без подтвержденной замены
+- приоритет: локальный фикс > улучшения > рефакторинг
+
+Формат ответа:
+1. changed files
+2. summary
+3. risks
+4. manual verification
+5. patch

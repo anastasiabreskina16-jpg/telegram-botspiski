@@ -1,0 +1,12 @@
+.env
+.env.*
+__pycache__/
+*.pyc
+
+report.xlsx
+state.json
+bookings.json
+bot_users.json
+bot_visitors.json
+
+.claude/settings.local.json
