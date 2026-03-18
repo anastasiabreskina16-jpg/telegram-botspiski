@@ -1,44 +1,24 @@
+import asyncio
 import json
 import logging
 import os
-from datetime import date, datetime, timedelta
+import secrets
+from datetime import date, datetime
 
+from config import LOCATIONS
+
+_write_lock = asyncio.Lock()
 
 bookings = []
 bot_visitors = []
 
+drivers = {loc: None for loc in LOCATIONS}
 
-drivers = {
-    "Обзорная": None,
-    "Медовые Водопады": None,
-    "Пятигорск": None,
-    "Ессентуки-Железноводск": None,
-    "Суворовские": None,
-}
+guides = {loc: None for loc in LOCATIONS}
 
-guides = {
-    "Обзорная": None,
-    "Медовые Водопады": None,
-    "Пятигорск": None,
-    "Ессентуки-Железноводск": None,
-    "Суворовские": None,
-}
+big_bus_drivers = {loc: None for loc in LOCATIONS}
 
-big_bus_drivers = {
-    "Обзорная": None,
-    "Медовые Водопады": None,
-    "Пятигорск": None,
-    "Ессентуки-Железноводск": None,
-    "Суворовские": None,
-}
-
-big_bus_guides = {
-    "Обзорная": None,
-    "Медовые Водопады": None,
-    "Пятигорск": None,
-    "Ессентуки-Железноводск": None,
-    "Суворовские": None,
-}
+big_bus_guides = {loc: None for loc in LOCATIONS}
 
 
 def load_bookings(bookings_file: str):
@@ -63,40 +43,64 @@ def save_bookings(bookings_file: str):
         json.dump(bookings, f, ensure_ascii=False, indent=4)
 
 
+def load_bot_visitors(bot_visitors_file: str):
+    global bot_visitors
+
+    if os.path.exists(bot_visitors_file):
+        try:
+            with open(bot_visitors_file, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+                data = json.loads(content) if content else []
+                bot_visitors = data if isinstance(data, list) else []
+        except Exception as e:
+            logging.error(f"Ошибка загрузки bot_visitors.json: {e}")
+            bot_visitors = []
+    else:
+        bot_visitors = []
+
+    return bot_visitors
+
+
+def save_bot_visitors(bot_visitors_file: str):
+    with open(bot_visitors_file, "w", encoding="utf-8") as f:
+        json.dump(bot_visitors, f, ensure_ascii=False, indent=4)
+
+
+def register_bot_visitor(user_id: int, username: str | None = None, full_name: str | None = None):
+    now_iso = datetime.now().isoformat(timespec="seconds")
+
+    for visitor in bot_visitors:
+        if visitor.get("user_id") == user_id:
+            changed = False
+
+            if visitor.get("username") != username:
+                visitor["username"] = username
+                changed = True
+
+            if visitor.get("full_name") != full_name:
+                visitor["full_name"] = full_name
+                changed = True
+
+            if visitor.get("last_seen") != now_iso:
+                visitor["last_seen"] = now_iso
+                changed = True
+
+            return False, changed
+
+    bot_visitors.append({
+        "user_id": user_id,
+        "username": username,
+        "full_name": full_name,
+        "first_seen": now_iso,
+        "last_seen": now_iso,
+    })
+    return True, True
+
+
 def load_state(state_file: str):
     global drivers, guides, big_bus_drivers, big_bus_guides
 
-    default_drivers = {
-        "Обзорная": None,
-        "Медовые Водопады": None,
-        "Пятигорск": None,
-        "Ессентуки-Железноводск": None,
-        "Суворовские": None,
-    }
-
-    default_guides = {
-        "Обзорная": None,
-        "Медовые Водопады": None,
-        "Пятигорск": None,
-        "Ессентуки-Железноводск": None,
-        "Суворовские": None,
-    }
-
-    default_big_drivers = {
-        "Обзорная": None,
-        "Медовые Водопады": None,
-        "Пятигорск": None,
-        "Ессентуки-Железноводск": None,
-        "Суворовские": None,
-    }
-
-    default_big_guides = {
-        "Обзорная": None,
-        "Медовые Водопады": None,
-        "Пятигорск": None,
-        "Ессентуки-Железноводск": None,
-        "Суворовские": None,
-    }
+    default = {loc: None for loc in LOCATIONS}
 
     if os.path.exists(state_file):
         try:
@@ -104,21 +108,21 @@ def load_state(state_file: str):
                 content = f.read().strip()
                 data = json.loads(content) if content else {}
 
-                drivers = {**default_drivers, **data.get("drivers", {})}
-                guides = {**default_guides, **data.get("guides", {})}
-                big_bus_drivers = {**default_big_drivers, **data.get("big_bus_drivers", {})}
-                big_bus_guides = {**default_big_guides, **data.get("big_bus_guides", {})}
+                drivers = {**default, **data.get("drivers", {})}
+                guides = {**default, **data.get("guides", {})}
+                big_bus_drivers = {**default, **data.get("big_bus_drivers", {})}
+                big_bus_guides = {**default, **data.get("big_bus_guides", {})}
         except Exception as e:
             logging.error(f"Ошибка загрузки state.json: {e}")
-            drivers = default_drivers
-            guides = default_guides
-            big_bus_drivers = default_big_drivers
-            big_bus_guides = default_big_guides
+            drivers = dict(default)
+            guides = dict(default)
+            big_bus_drivers = dict(default)
+            big_bus_guides = dict(default)
     else:
-        drivers = default_drivers
-        guides = default_guides
-        big_bus_drivers = default_big_drivers
-        big_bus_guides = default_big_guides
+        drivers = dict(default)
+        guides = dict(default)
+        big_bus_drivers = dict(default)
+        big_bus_guides = dict(default)
 
     return drivers, guides, big_bus_drivers, big_bus_guides
 
@@ -141,13 +145,7 @@ def save_state(state_file: str):
 def recalc_counts():
     today_iso = date.today().isoformat()
 
-    counts = {
-        "Обзорная": 0,
-        "Медовые Водопады": 0,
-        "Пятигорск": 0,
-        "Ессентуки-Железноводск": 0,
-        "Суворовские": 0,
-    }
+    counts = {loc: 0 for loc in LOCATIONS}
 
     for b in bookings:
         location = b.get("location")
@@ -168,100 +166,196 @@ def get_sales_dates():
     return dates
 
 
-def load_visitors(visitors_file: str):
-    global bot_visitors
+async def save_bookings_async(path: str):
+    async with _write_lock:
+        await asyncio.to_thread(save_bookings, path)
 
-    if os.path.exists(visitors_file):
+
+async def save_state_async(path: str):
+    async with _write_lock:
+        await asyncio.to_thread(save_state, path)
+
+
+async def save_bot_visitors_async(path: str):
+    async with _write_lock:
+        await asyncio.to_thread(save_bot_visitors, path)
+
+
+# ── Приглашения ──────────────────────────────────────────────────────────────────────────────
+
+invites: dict = {}        # token -> {issued_by, issued_at}
+allowed_users: list = []  # [{user_id, username, full_name, invited_at}]
+
+
+def load_invites(path: str):
+    global invites
+    if os.path.exists(path):
         try:
-            with open(visitors_file, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 content = f.read().strip()
-                bot_visitors = json.loads(content) if content else []
+                data = json.loads(content) if content else {}
+                invites = data if isinstance(data, dict) else {}
         except Exception as e:
-            logging.error(f"Ошибка загрузки bot_visitors.json: {e}")
-            bot_visitors = []
+            logging.error(f"Ошибка загрузки invites.json: {e}")
+            invites = {}
     else:
-        bot_visitors = []
-
-    return bot_visitors
-
-
-def save_visitors(visitors_file: str):
-    with open(visitors_file, "w", encoding="utf-8") as f:
-        json.dump(bot_visitors, f, ensure_ascii=False, indent=4)
+        invites = {}
+    return invites
 
 
-def register_bot_visitor(visitors_file: str, user) -> bool:
-    global bot_visitors
+def save_invites(path: str):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(invites, f, ensure_ascii=False, indent=4)
 
-    now = datetime.now().isoformat(timespec="seconds")
-    username = getattr(user, "username", None)
-    first_name = (getattr(user, "first_name", "") or "").strip()
-    last_name = (getattr(user, "last_name", "") or "").strip()
-    full_name = " ".join(part for part in [first_name, last_name] if part).strip() or "Без имени"
-    user_id = getattr(user, "id", None)
 
-    if user_id is None:
+def load_allowed_users(path: str):
+    global allowed_users
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+                data = json.loads(content) if content else []
+                allowed_users = data if isinstance(data, list) else []
+        except Exception as e:
+            logging.error(f"Ошибка загрузки allowed_users.json: {e}")
+            allowed_users = []
+    else:
+        allowed_users = []
+    return allowed_users
+
+
+def save_allowed_users(path: str):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(allowed_users, f, ensure_ascii=False, indent=4)
+
+
+async def save_invites_async(path: str):
+    async with _write_lock:
+        await asyncio.to_thread(save_invites, path)
+
+
+async def save_allowed_users_async(path: str):
+    async with _write_lock:
+        await asyncio.to_thread(save_allowed_users, path)
+
+
+def create_invite(issued_by: int) -> str:
+    token = secrets.token_urlsafe(16)
+    invites[token] = {
+        "issued_by": issued_by,
+        "issued_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    return token
+
+
+def consume_invite(
+    token: str,
+    user_id: int,
+    username: str | None,
+    full_name: str | None,
+) -> bool:
+    if is_allowed(user_id):
+        return True
+    if token not in invites:
         return False
-
-    for visitor in bot_visitors:
-        if visitor.get("user_id") == user_id:
-            visitor["username"] = username
-            visitor["full_name"] = full_name
-            visitor["last_seen"] = now
-            visitor["starts_count"] = int(visitor.get("starts_count", 1)) + 1
-            save_visitors(visitors_file)
-            return False
-
-    bot_visitors.append(
-        {
-            "user_id": user_id,
-            "username": username,
-            "full_name": full_name,
-            "first_seen": now,
-            "last_seen": now,
-            "starts_count": 1,
-        }
-    )
-    save_visitors(visitors_file)
+    del invites[token]
+    allowed_users.append({
+        "user_id": user_id,
+        "username": username,
+        "full_name": full_name,
+        "invited_at": datetime.now().isoformat(timespec="seconds"),
+    })
     return True
 
 
-def get_bot_visitors_stats():
-    today = date.today()
-    week_start = today - timedelta(days=6)
+def is_allowed(user_id: int) -> bool:
+    return any(u["user_id"] == user_id for u in allowed_users)
 
-    def parse_dt(value: str | None):
-        if not value:
-            return None
+
+def remove_allowed_user(user_id: int) -> bool:
+    """Удаляет пользователя из allowed_users. Возвращает True если был найден."""
+    global allowed_users
+    before = len(allowed_users)
+    allowed_users = [u for u in allowed_users if u["user_id"] != user_id]
+    return len(allowed_users) < before
+
+
+admins: list = []  # [{user_id, username, full_name, invited_at}]
+
+
+def load_admins(path: str):
+    global admins
+    if os.path.exists(path):
         try:
-            return datetime.fromisoformat(value)
-        except Exception:
-            return None
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+                data = json.loads(content) if content else []
+                admins = data if isinstance(data, list) else []
+        except Exception as e:
+            logging.error(f"Ошибка загрузки admins.json: {e}")
+            admins = []
+    else:
+        admins = []
+    return admins
 
-    unique_total = len(bot_visitors)
-    new_today = 0
-    new_last_7_days = 0
 
-    for visitor in bot_visitors:
-        first_seen_dt = parse_dt(visitor.get("first_seen"))
-        if not first_seen_dt:
-            continue
+def save_admins(path: str):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(admins, f, ensure_ascii=False, indent=4)
 
-        first_seen_date = first_seen_dt.date()
-        if first_seen_date == today:
-            new_today += 1
-        if week_start <= first_seen_date <= today:
-            new_last_7_days += 1
 
-    recent_visitors = sorted(
-        bot_visitors,
-        key=lambda item: item.get("first_seen") or "",
-        reverse=True,
-    )
+async def save_admins_async(path: str):
+    async with _write_lock:
+        await asyncio.to_thread(save_admins, path)
 
-    return {
-        "total": unique_total,
-        "new_today": new_today,
-        "new_last_7_days": new_last_7_days,
-        "recent": recent_visitors,
+
+def create_admin_invite(issued_by: int) -> str:
+    """Генерирует одноразовый токен для руководителя с префиксом adm_."""
+    token = secrets.token_urlsafe(16)
+    invites[token] = {
+        "issued_by": issued_by,
+        "issued_at": datetime.now().isoformat(timespec="seconds"),
+        "role": "admin",
     }
+    return token
+
+
+def consume_admin_invite(
+    token: str,
+    user_id: int,
+    username: str | None,
+    full_name: str | None,
+) -> bool:
+    """
+    Проверяет токен с role=admin.
+    Если валиден — добавляет в admins, сжигает токен, возвращает True.
+    Если уже в admins — возвращает True без дублирования.
+    Если токен не найден или role != admin — возвращает False.
+    """
+    if is_admin(user_id):
+        return True
+    if token not in invites:
+        return False
+    if invites[token].get("role") != "admin":
+        return False
+    del invites[token]
+    admins.append({
+        "user_id": user_id,
+        "username": username,
+        "full_name": full_name,
+        "invited_at": datetime.now().isoformat(timespec="seconds"),
+    })
+    return True
+
+
+def is_admin(user_id: int) -> bool:
+    """True если user_id есть в динамическом списке руководителей."""
+    return any(u["user_id"] == user_id for u in admins)
+
+
+def remove_admin(user_id: int) -> bool:
+    """Удаляет руководителя из списка. Возвращает True если был найден."""
+    global admins
+    before = len(admins)
+    admins = [u for u in admins if u["user_id"] != user_id]
+    return len(admins) < before

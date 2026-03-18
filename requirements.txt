@@ -1,4 +1,5 @@
 aiogram
-pandas
+aiofiles
 openpyxl
 python-dotenv
+aiogram-sqlite-storage

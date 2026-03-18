@@ -147,51 +147,147 @@ def create_sales_calendar(year: int, month: int, sales_dates: set[str]):
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
+def create_export_calendar(year: int, month: int, sales_dates: set[str]):
+    """Календарь для выбора дня выгрузки Excel. Активны только дни с продажами."""
+    keyboard = []
+
+    prev_y, prev_m = add_months(year, month, -1)
+    next_y, next_m = add_months(year, month, 1)
+
+    keyboard.append([
+        InlineKeyboardButton(text="◀", callback_data=f"export_cal_nav:{prev_y}:{prev_m}"),
+        InlineKeyboardButton(text=f"🗓 Выгрузка: {MONTHS_RU[month - 1]} {year}", callback_data="ignore"),
+        InlineKeyboardButton(text="▶", callback_data=f"export_cal_nav:{next_y}:{next_m}"),
+    ])
+
+    keyboard.append([
+        InlineKeyboardButton(text=day, callback_data="ignore")
+        for day in DAYS_RU
+    ])
+
+    cal = calendar.monthcalendar(year, month)
+
+    for week in cal:
+        row = []
+        for day_num in week:
+            if day_num == 0:
+                row.append(InlineKeyboardButton(text=" ", callback_data="ignore"))
+                continue
+
+            current = date(year, month, day_num)
+            current_iso = current.isoformat()
+
+            if current_iso in sales_dates:
+                text = f"🔴{day_num}"
+                cb = f"export_day:{current_iso}"
+            elif current == date.today():
+                text = f"📍{day_num}"
+                cb = f"export_day:{current_iso}"
+            else:
+                text = "·"
+                cb = "ignore"
+
+            row.append(InlineKeyboardButton(text=text, callback_data=cb))
+        keyboard.append(row)
+
+    keyboard.append([
+        InlineKeyboardButton(text="📤 Все данные", callback_data="export_day:all"),
+        InlineKeyboardButton(text="⬅ Назад", callback_data="management_menu"),
+    ])
+
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
+
+
 def count_badge(count: int) -> str:
     circle = "🟢" if count >= 8 else "🔴"
     return f"{circle} {count}"
 
 
-def create_main_menu(drivers: dict, guides: dict, big_bus_drivers: dict, big_bus_guides: dict, counts: dict):
-    locations = [
-        "Обзорная",
-        "Медовые Водопады",
-        "Пятигорск",
-        "Ессентуки-Железноводск",
-        "Суворовские",
+def create_main_menu(drivers: dict, guides: dict, big_bus_drivers: dict, big_bus_guides: dict, counts: dict, is_allowed: bool = False):
+    obzor_count = counts.get("Обзорная", 0)
+    med_count = counts.get("Медовые Водопады", 0)
+    pyatigorsk_count = counts.get("Пятигорск", 0)
+    ez_count = counts.get("Ессентуки-Железноводск", 0)
+    suv_count = counts.get("Суворовские", 0)
+
+    obzor_icon = "🚌" if obzor_count >= 20 else "🚐"
+    med_icon = "🚌" if med_count >= 20 else "🚐"
+    pyatigorsk_icon = "🚌" if pyatigorsk_count >= 20 else "🚐"
+    ez_icon = "🚌" if ez_count >= 20 else "🚐"
+    suv_icon = "🚌" if suv_count >= 20 else "🚐"
+
+    keyboard = [
+        [InlineKeyboardButton(
+            text=f"{obzor_icon} Обзорная | 👥 {count_badge(obzor_count)} | 🚗 {drivers['Обзорная'] or '—'} | 🎤 {guides['Обзорная'] or '—'}",
+            callback_data="ignore"
+        )],
+        [InlineKeyboardButton(
+            text=f"{med_icon} Медовые Водопады | 👥 {count_badge(med_count)} | 🚗 {drivers['Медовые Водопады'] or '—'} | 🎤 {guides['Медовые Водопады'] or '—'}",
+            callback_data="ignore"
+        )],
+        [InlineKeyboardButton(
+            text=f"{pyatigorsk_icon} Пятигорск | 👥 {count_badge(pyatigorsk_count)} | 🚗 {drivers['Пятигорск'] or '—'} | 🎤 {guides['Пятигорск'] or '—'}",
+            callback_data="ignore"
+        )],
+        [InlineKeyboardButton(
+            text=f"{ez_icon} Ессентуки-Железноводск | 👥 {count_badge(ez_count)} | 🚗 {drivers['Ессентуки-Железноводск'] or '—'} | 🎤 {guides['Ессентуки-Железноводск'] or '—'}",
+            callback_data="ignore"
+        )],
+        [InlineKeyboardButton(
+            text=f"{suv_icon} Суворовские | 👥 {count_badge(suv_count)} | 🚗 {drivers['Суворовские'] or '—'} | 🎤 {guides['Суворовские'] or '—'}",
+            callback_data="ignore"
+        )],
     ]
 
-    short_names = {
-        "Обзорная": "Обзорная",
-        "Медовые Водопады": "Медовые Водопады",
-        "Пятигорск": "Пятигорск",
-        "Ессентуки-Железноводск": "Ессентуки-Железноводск",
-        "Суворовские": "Суворовские",
-    }
+    def show_big_bus_row(location: str, count: int) -> bool:
+        return (
+            count >= 20
+            or bool(big_bus_drivers.get(location))
+            or bool(big_bus_guides.get(location))
+        )
 
-    keyboard = []
-
-    for location in locations:
-        count = counts.get(location, 0)
-        icon = "🚌" if count >= 20 else "🚐"
-
+    if show_big_bus_row("Обзорная", obzor_count):
         keyboard.append([InlineKeyboardButton(
-            text=f"{icon} {short_names[location]} | 👥 {count_badge(count)} | 🚗 {drivers[location] or '—'} | 🎤 {guides[location] or '—'}",
+            text=f"🚌 BIG | Обзорная | 🚗 {big_bus_drivers['Обзорная'] or '—'} | 🎤 {big_bus_guides['Обзорная'] or '—'}",
             callback_data="ignore"
         )])
 
-        has_big_bus_crew = bool(big_bus_drivers.get(location) or big_bus_guides.get(location))
-        needs_big_bus = count > 21
+    if show_big_bus_row("Медовые Водопады", med_count):
+        keyboard.append([InlineKeyboardButton(
+            text=f"🚌 BIG | Медовые Водопады | 🚗 {big_bus_drivers['Медовые Водопады'] or '—'} | 🎤 {big_bus_guides['Медовые Водопады'] or '—'}",
+            callback_data="ignore"
+        )])
 
-        if has_big_bus_crew or needs_big_bus:
-            keyboard.append([InlineKeyboardButton(
-                text=f"🚌 BIG | {short_names[location]} | 🚗 {big_bus_drivers[location] or '—'} | 🎤 {big_bus_guides[location] or '—'}",
-                callback_data="ignore"
-            )])
+    if show_big_bus_row("Пятигорск", pyatigorsk_count):
+        keyboard.append([InlineKeyboardButton(
+            text=f"🚌 BIG | Пятигорск | 🚗 {big_bus_drivers['Пятигорск'] or '—'} | 🎤 {big_bus_guides['Пятигорск'] or '—'}",
+            callback_data="ignore"
+        )])
+
+    if show_big_bus_row("Ессентуки-Железноводск", ez_count):
+        keyboard.append([InlineKeyboardButton(
+            text=f"🚌 BIG | Ессентуки-Железноводск | 🚗 {big_bus_drivers['Ессентуки-Железноводск'] or '—'} | 🎤 {big_bus_guides['Ессентуки-Железноводск'] or '—'}",
+            callback_data="ignore"
+        )])
+
+    if show_big_bus_row("Суворовские", suv_count):
+        keyboard.append([InlineKeyboardButton(
+            text=f"🚌 BIG | Суворовские | 🚗 {big_bus_drivers['Суворовские'] or '—'} | 🎤 {big_bus_guides['Суворовские'] or '—'}",
+            callback_data="ignore"
+        )])
+
+    if is_allowed:
+        keyboard.extend([
+            [InlineKeyboardButton(text="📅 Новая запись", callback_data="new_booking")],
+            [InlineKeyboardButton(text="❌ Отменить запись", callback_data="cancel_record")],
+        ])
+    else:
+        keyboard.append([
+            InlineKeyboardButton(text="🔒 Нужно приглашение", callback_data="invite_required")
+        ])
 
     keyboard.extend([
-        [InlineKeyboardButton(text="📅 Новая запись", callback_data="new_booking")],
-        [InlineKeyboardButton(text="❌ Отменить запись", callback_data="cancel_record")],
+        [InlineKeyboardButton(text="🔄 Обновить", callback_data="refresh_main_menu")],
         [InlineKeyboardButton(text="👨‍💼 Руководство", callback_data="management_menu")],
     ])
 
@@ -263,5 +359,9 @@ def create_management_menu():
         [InlineKeyboardButton(text="📤 Выгрузить Excel общая статистика", callback_data="management:excel")],
         [InlineKeyboardButton(text="👨‍✈️ Назначить экипаж", callback_data="management:staff")],
         [InlineKeyboardButton(text="🧹 Очистить экипаж", callback_data="management:reset_staff")],
+        [InlineKeyboardButton(text="👥 Сотрудники", callback_data="management:staff_list")],
+        [InlineKeyboardButton(text="🔗 Пригласить сотрудника", callback_data="management:invite")],
+        [InlineKeyboardButton(text="👔 Пригласить руководителя", callback_data="management:invite_admin")],
+        [InlineKeyboardButton(text="👔 Руководители", callback_data="management:admin_list")],
         [InlineKeyboardButton(text="⬅ Назад", callback_data="back_to_main")],
     ])

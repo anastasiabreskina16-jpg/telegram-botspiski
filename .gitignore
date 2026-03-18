@@ -8,5 +8,9 @@ state.json
 bookings.json
 bot_users.json
 bot_visitors.json
+bot.log
+bot.log.*
+fsm.db
+data/
 
 .claude/settings.local.json
