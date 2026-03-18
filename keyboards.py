@@ -329,7 +329,13 @@ def create_location_keyboard():
 
 def create_quick_add_keyboard(location: str):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"➕ Добавить в {location}", callback_data=f"quick_add:{location}")],
+        [
+            InlineKeyboardButton(text=f"➕ 1", callback_data=f"quick_add:{location}:1"),
+            InlineKeyboardButton(text=f"➕ 2", callback_data=f"quick_add:{location}:2"),
+            InlineKeyboardButton(text=f"➕ 3", callback_data=f"quick_add:{location}:3"),
+            InlineKeyboardButton(text=f"➕ 5", callback_data=f"quick_add:{location}:5"),
+        ],
+        [InlineKeyboardButton(text="📝 С данными (ФИО, паспорт)", callback_data=f"full_add:{location}")],
         [InlineKeyboardButton(text="⬅ Назад", callback_data="back_to_main")],
     ])
 

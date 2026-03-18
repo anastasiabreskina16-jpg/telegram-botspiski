@@ -19,7 +19,7 @@ from aiogram.fsm.context import FSMContext
 
 import storage
 from config import BOOKINGS_FILE, STATE_FILE, BOT_VISITORS_FILE, ALLOWED_USERS_FILE, INVITES_FILE, ADMINS_FILE, OPEN_MANAGEMENT_FOR_ALL, ADMINS, SELLERS, LOCATIONS
-from states import BookingForm
+from states import BookingForm, EditForm
 from keyboards import (
     create_main_menu,
     create_location_keyboard,
@@ -170,6 +170,7 @@ def build_passengers_excel(bookings, filename="report.xlsx"):
     wb = Workbook()
     wb.remove(wb.active)
 
+    # Группируем по (дата, направление)
     grouped = {}
     for b in bookings:
         trip_date = b.get("selected_date", "")
@@ -185,6 +186,7 @@ def build_passengers_excel(bookings, filename="report.xlsx"):
 
     title_fill = PatternFill(fill_type="solid", fgColor="1F4E79")
     header_fill = PatternFill(fill_type="solid", fgColor="4472C4")
+    big_fill = PatternFill(fill_type="solid", fgColor="7030A0")
     white_font = Font(color="FFFFFF", bold=True)
     bold_font = Font(bold=True)
     center = Alignment(horizontal="center", vertical="center")
@@ -192,15 +194,12 @@ def build_passengers_excel(bookings, filename="report.xlsx"):
     thin = Side(style="thin", color="000000")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
-    for (trip_date, location), rows in grouped.items():
-        sheet_name = f"{location[:20]} {trip_date}"[:31]
-        ws = wb.create_sheet(sheet_name)
-
-        title = f"{location} {trip_date}".strip()
+    def write_sheet(ws, rows, trip_date, location, is_big=False):
+        label = f"{'BIG ' if is_big else ''}{location} {trip_date}".strip()
         ws.merge_cells("A1:E1")
-        ws["A1"] = title
+        ws["A1"] = label
         ws["A1"].font = white_font
-        ws["A1"].fill = title_fill
+        ws["A1"].fill = big_fill if is_big else title_fill
         ws["A1"].alignment = center
         ws["A1"].border = border
 
@@ -216,9 +215,7 @@ def build_passengers_excel(bookings, filename="report.xlsx"):
             fio = b.get("fio", "") or ""
             birth_date = b.get("birth_date", "") or ""
             doc_number = b.get("doc_number", "") or ""
-
             values = [idx, fio, birth_date, doc_number, trip_date]
-
             for col, value in enumerate(values, start=1):
                 cell = ws.cell(row=idx + 2, column=col, value=value)
                 cell.border = border
@@ -229,6 +226,27 @@ def build_passengers_excel(bookings, filename="report.xlsx"):
         ws.column_dimensions["C"].width = 15
         ws.column_dimensions["D"].width = 22
         ws.column_dimensions["E"].width = 16
+
+    for (trip_date, location), rows in grouped.items():
+        total = len(rows)
+
+        if total <= 20:
+            # Один лист — обычный автобус
+            sheet_name = f"{location[:20]} {trip_date}"[:31]
+            ws = wb.create_sheet(sheet_name)
+            write_sheet(ws, rows, trip_date, location, is_big=False)
+        else:
+            # Два листа — малый и BIG автобус
+            small_rows = rows[:20]
+            big_rows = rows[20:]
+
+            sheet_name_small = f"{location[:17]} {trip_date}"[:31]
+            ws_small = wb.create_sheet(sheet_name_small)
+            write_sheet(ws_small, small_rows, trip_date, location, is_big=False)
+
+            sheet_name_big = f"BIG {location[:13]} {trip_date}"[:31]
+            ws_big = wb.create_sheet(sheet_name_big)
+            write_sheet(ws_big, big_rows, trip_date, location, is_big=True)
 
     wb.save(filename)
     return filename
@@ -389,6 +407,35 @@ async def whoami(message: Message):
     )
 
 
+@router.message(Command("today"))
+async def today_summary(message: Message):
+    """Быстрая сводка дня для руководства."""
+    if not has_management_access(message.from_user.id):
+        await message.answer("⛔ Нет доступа")
+        return
+
+    today_iso = date.today().isoformat()
+    counts = storage.recalc_counts()
+
+    lines = [f"📊 Сводка на {today_iso}\n"]
+
+    for loc in LOCATIONS:
+        count = counts.get(loc, 0)
+        driver = storage.drivers.get(loc) or "—"
+        guide = storage.guides.get(loc) or "—"
+        icon = "🚌" if count >= 20 else "🚐"
+        badge = "🟢" if count >= 8 else "🔴"
+        lines.append(
+            f"{icon} {loc}\n"
+            f"   👥 {badge} {count} чел. | 🚗 {driver} | 🎤 {guide}"
+        )
+
+    total = sum(counts.values())
+    lines.append(f"\nИтого: {total} пассажиров")
+
+    await message.answer("\n".join(lines))
+
+
 @router.message(Command("cancel"))
 async def cancel_fsm(message: Message, state: FSMContext):
     current = await state.get_state()
@@ -502,7 +549,9 @@ async def select_location(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(lambda c: c.data.startswith("quick_add:"))
 async def quick_add_booking(callback: CallbackQuery):
     track_user(callback.from_user.id)
-    location = callback.data.split(":", 1)[1]
+    parts = callback.data.split(":")
+    location = parts[1]
+    count = int(parts[2]) if len(parts) > 2 else 1
     data = safe_user_data(callback.from_user.id)
 
     required = ["selected_date", "location"]
@@ -512,31 +561,55 @@ async def quick_add_booking(callback: CallbackQuery):
         await callback.answer()
         return
 
-    booking = {
-        "timestamp": datetime.now().isoformat(),
-        "source": "Без продавца",
-        "selected_date": data["selected_date"],
-        "location": location,
-        "fio": "1 человек",
-        "birth_date": "-",
-        "doc_number": "-",
-    }
-
-    storage.bookings.append(booking)
+    now_ts = datetime.now()
+    for i in range(count):
+        booking = {
+            "timestamp": (now_ts + timedelta(microseconds=i)).isoformat(),
+            "source": "Без продавца",
+            "selected_date": data["selected_date"],
+            "location": location,
+            "fio": f"{count} человек" if count > 1 else "1 человек",
+            "birth_date": "-",
+            "doc_number": "-",
+        }
+        storage.bookings.append(booking)
     await storage.save_bookings_async(BOOKINGS_FILE)
 
     await notify_admins(
         f"📋 Новая запись\n\n"
         f"Направление: {location}\n"
         f"Дата: {data['selected_date']}\n"
-        f"Пассажир: 1 человек (быстрое добавление)"
+        f"Пассажир: {count} чел. (быстрое добавление)"
     )
 
-    await callback.answer(f"Добавлено: {location} | 1 человек | {data['selected_date']}")
+    await callback.answer("✅ Добавлено")
+    await callback.message.answer(
+        f"✅ Запись создана\n\n"
+        f"📍 Направление: {location}\n"
+        f"📅 Дата: {data['selected_date']}\n"
+        f"👥 Добавлено: {count} чел."
+    )
     await edit_to_main_menu(callback.message, callback.from_user.id)
     await refresh_all_menus(skip_user_id=callback.from_user.id)
 
     user_data.pop(callback.from_user.id, None)
+
+
+@router.callback_query(lambda c: c.data.startswith("full_add:"))
+async def full_add_booking(callback: CallbackQuery, state: FSMContext):
+    track_user(callback.from_user.id)
+    if not storage.is_allowed(callback.from_user.id):
+        await callback.answer("🔒 Нужно приглашение для доступа.", show_alert=True)
+        return
+
+    location = callback.data.split(":", 1)[1]
+    await state.update_data(
+        selected_date=safe_user_data(callback.from_user.id).get("selected_date"),
+        location=location,
+    )
+    await callback.message.answer("👤 Введите ФИО туриста")
+    await state.set_state(BookingForm.fio)
+    await callback.answer()
 
 
 @router.message(BookingForm.fio)
@@ -607,7 +680,14 @@ async def process_doc(message: Message, state: FSMContext):
         f"Пассажир: {data['fio']}"
     )
 
-    await message.answer("✅ Запись создана")
+    await message.answer(
+        f"✅ Запись создана\n\n"
+        f"📍 Направление: {data['location']}\n"
+        f"📅 Дата: {data['selected_date']}\n"
+        f"👤 ФИО: {data['fio']}\n"
+        f"🎂 Дата рождения: {data['birth_date']}\n"
+        f"📄 Документ: {doc_number}"
+    )
     await send_main_menu(message, message.from_user.id)
     await refresh_all_menus(skip_user_id=message.from_user.id)
 
@@ -642,7 +722,11 @@ async def cancel_record(callback: CallbackQuery):
             InlineKeyboardButton(
                 text=f"{b['fio']} | {b['location']}",
                 callback_data=f"cancel_ask:{b['timestamp']}"
-            )
+            ),
+            InlineKeyboardButton(
+                text="✏️",
+                callback_data=f"edit_booking:{b['timestamp']}"
+            ),
         ])
 
     kb.inline_keyboard.append([
@@ -1272,6 +1356,116 @@ async def export_day(callback: CallbackQuery):
         os.unlink(tmp.name)
 
     await callback.answer()
+
+
+@router.callback_query(lambda c: c.data.startswith("edit_booking:"))
+async def edit_booking_start(callback: CallbackQuery, state: FSMContext):
+    track_user(callback.from_user.id)
+    if not storage.is_allowed(callback.from_user.id):
+        await callback.answer("🔒 Нужно приглашение для доступа.", show_alert=True)
+        return
+
+    ts = callback.data.split(":", 1)[1]
+    booking = next((b for b in storage.bookings if b["timestamp"] == ts), None)
+
+    if not booking:
+        await callback.answer("Запись не найдена", show_alert=True)
+        return
+
+    await state.update_data(edit_ts=ts)
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👤 ФИО", callback_data="edit_field:fio")],
+        [InlineKeyboardButton(text="🎂 Дата рождения", callback_data="edit_field:birth_date")],
+        [InlineKeyboardButton(text="📄 Номер документа", callback_data="edit_field:doc_number")],
+        [InlineKeyboardButton(text="⬅ Назад", callback_data="back_to_main")],
+    ])
+
+    await callback.message.answer(
+        f"✏️ Редактирование записи\n\n"
+        f"ФИО: {booking.get('fio', '—')}\n"
+        f"Дата рождения: {booking.get('birth_date', '—')}\n"
+        f"Документ: {booking.get('doc_number', '—')}\n\n"
+        f"Что изменить?",
+        reply_markup=kb
+    )
+    await callback.answer()
+
+
+@router.callback_query(lambda c: c.data.startswith("edit_field:"))
+async def edit_field_select(callback: CallbackQuery, state: FSMContext):
+    track_user(callback.from_user.id)
+    field = callback.data.split(":", 1)[1]
+    await state.update_data(edit_field=field)
+
+    prompts = {
+        "fio": "👤 Введите новое ФИО:",
+        "birth_date": "🎂 Введите новую дату рождения (ДД.ММ.ГГГГ):",
+        "doc_number": "📄 Введите новый номер документа:",
+    }
+    states = {
+        "fio": EditForm.fio,
+        "birth_date": EditForm.birth_date,
+        "doc_number": EditForm.doc_number,
+    }
+
+    await callback.message.answer(prompts[field])
+    await state.set_state(states[field])
+    await callback.answer()
+
+
+@router.message(EditForm.fio)
+@router.message(EditForm.birth_date)
+@router.message(EditForm.doc_number)
+async def edit_field_save(message: Message, state: FSMContext):
+    track_user(message.from_user.id)
+    new_value = (message.text or "").strip()
+
+    data = await state.get_data()
+    ts = data.get("edit_ts")
+    field = data.get("edit_field")
+
+    if not ts or not field:
+        await message.answer("⚠️ Данные потеряны. Начните заново.")
+        await state.clear()
+        return
+
+    if field == "birth_date" and not valid_birth_date(new_value):
+        await message.answer("❌ Неверный формат даты. Введите так: ДД.ММ.ГГГГ")
+        return
+
+    if field == "fio" and len(new_value) < 5:
+        await message.answer("❌ ФИО слишком короткое. Введите корректно.")
+        return
+
+    if field == "doc_number" and len(new_value) < 3:
+        await message.answer("❌ Номер документа слишком короткий.")
+        return
+
+    booking = next((b for b in storage.bookings if b["timestamp"] == ts), None)
+    if not booking:
+        await message.answer("⚠️ Запись не найдена.")
+        await state.clear()
+        return
+
+    old_value = booking.get(field, "—")
+    booking[field] = new_value
+    await storage.save_bookings_async(BOOKINGS_FILE)
+
+    field_labels = {
+        "fio": "ФИО",
+        "birth_date": "Дата рождения",
+        "doc_number": "Номер документа",
+    }
+
+    await message.answer(
+        f"✅ Запись обновлена\n\n"
+        f"{field_labels[field]}:\n"
+        f"  было: {old_value}\n"
+        f"  стало: {new_value}"
+    )
+    await send_main_menu(message, message.from_user.id)
+    await state.clear()
 
 
 @router.callback_query(lambda c: c.data == "ignore")
